@@ -1,4 +1,4 @@
-# SpectraLens
+﻿# SpectraLens
 
 [![CI](https://github.com/Huypham310/spectralens/actions/workflows/ci.yml/badge.svg)](https://github.com/Huypham310/spectralens/actions/workflows/ci.yml)
 
@@ -22,7 +22,7 @@ against `torch.linalg` / SciPy before it is used on real models. The results are
 | Weight spectra | At init every layer sits inside the Marchenko-Pastur bulk; training halves the stable rank, pushes 5-15% of eigenvalues out of the bulk and makes the tails heavy (Hill exponent 9-13 -> 3-4.6) |
 | Curvature | Batch 32 -> 512: top Hessian eigenvalue 44.5 -> 240.7 (5.4x sharper) and -1.2 points of accuracy; SAM cuts it by 44% (trace by 71%) without improving accuracy here |
 | Compression | Tucker-2 keeps the CNN at full accuracy with 45% of the MACs, ResNet-18 within 0.33 points at 59%; the ViT is close to full rank and barely compresses; stable rank predicts per-layer sensitivity only weakly (rho = 0.31) |
-| Engineering | 111 tests at 98% coverage incl. CPU end-to-end runs of every script; CI on Python 3.11 / 3.12; CPU Docker image |
+| Engineering | 121 tests at 98% coverage incl. CPU end-to-end runs of every script; CI on Python 3.11 / 3.12; CPU Docker image |
 
 ## How it fits together
 
@@ -37,6 +37,28 @@ flowchart LR
     spectra & hessian & compress --> reports[("reports/<br/>json + figures")]
     reports --> paper["paper/main.tex"]
 ```
+
+## Command line
+
+One `spectralens` command (also `python -m spectralens`) fronts the whole pipeline. `info` and
+`data` are built in; `train`, `spectra`, `hessian` and `compress` hand everything after the
+command name, unchanged, to the existing script, so flags and Hydra overrides are exactly the
+ones documented in the sections below.
+
+```bash
+spectralens info                                      # versions + the device that would be used
+spectralens data eurosat --download                   # build splits, print sizes and stats
+spectralens train model=cnn data=eurosat epochs=30    # Hydra overrides, `a,b` sweeps work too
+spectralens spectra --run cnn-eurosat-s0              # = python -m spectralens.spectra ...
+spectralens hessian --run cnn-eurosat-s0 --epochs last
+spectralens compress --run cnn-eurosat-s0 --energies 0.9 --finetune-epochs 1
+spectralens spectra --help                            # each command shows its script's options
+```
+
+The `python -m spectralens.<script>` forms keep working. A smoke test
+(`tests/test_smoke.py`) checks that every command is registered and forwards its arguments,
+that script errors turn into exit codes, and runs `spectralens spectra` for real on a tiny
+checkpoint.
 
 ## Questions
 
@@ -277,7 +299,7 @@ updates the paper.
 ## Tests
 
 ```bash
-pytest --cov                     # 111 tests, ~98% line coverage, fails under 95%
+pytest --cov                     # 121 tests, ~98% line coverage, fails under 95%
 ```
 
 - **Numerics** are checked against `torch.linalg` / SciPy (including `eigsh` on a sparse
@@ -317,6 +339,7 @@ above exactly. The image is 2.5 GB, almost all of it PyTorch.
 
 ```
 src/spectralens/
+  cli.py        `spectralens` command: info, data, and wrappers for the scripts below
   linalg/       power iteration, Lanczos, randomized SVD, Hutchinson / Hutch++, SLQ, HVPs
   data/         EuroSAT + CIFAR-10 splits, stats, in-memory uint8 cache
   models/       small CNN, ResNet-18 (3x3 stem), tiny ViT
