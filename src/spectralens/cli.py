@@ -1,11 +1,24 @@
 """Command line entry point (``spectralens`` or ``python -m spectralens``).
 
-Experiments themselves are Hydra apps; this CLI only holds small utility commands.
+One front door for the whole project::
+
+    spectralens info
+    spectralens data eurosat --download
+    spectralens train model=cnn data=eurosat epochs=30
+    spectralens spectra --run cnn-eurosat-s0
+    spectralens hessian --run cnn-eurosat-s0 --epochs last
+    spectralens compress --run cnn-eurosat-s0 --energies 0.9
+
+``info`` and ``data`` live in this file. ``train``, ``spectra``, ``hessian`` and ``compress``
+are thin wrappers: everything after the command name is handed unchanged to the existing
+script's own ``main`` (same flags and Hydra overrides as ``python -m spectralens.<script>``),
+so there is a single place that knows how each experiment is configured.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 import platform
 
@@ -13,6 +26,15 @@ import torch
 
 from spectralens import __version__
 from spectralens.utils import pick_device
+
+# command -> (module with a main(argv) function, one-line help). Imported lazily: pulling in
+# hydra / mlflow / matplotlib for `spectralens info` would make the CLI slow to start.
+WRAPPED = {
+    "train": ("spectralens.train", "train models (Hydra overrides, e.g. model=cnn data=eurosat)"),
+    "spectra": ("spectralens.spectra", "weight spectra across the saved checkpoints"),
+    "hessian": ("spectralens.hessian", "Hessian curvature across the saved checkpoints"),
+    "compress": ("spectralens.compress.run", "low-rank compression sweep + layer sensitivity"),
+}
 
 
 def _info() -> int:
@@ -55,8 +77,43 @@ def _data(name: str, root: str, download: bool, seed: int) -> int:
     return 0
 
 
+def _run_wrapped(command: str, rest: list[str]) -> int:
+    """Forward ``rest`` to the experiment script behind ``command`` and return an exit code."""
+    module_name, _ = WRAPPED[command]
+    module = importlib.import_module(module_name)
+    # Hydra overrides are plain `key=value` strings, so `--help` would be parsed as an override
+    # and fail; show the script's docstring ourselves for train
+    if command == "train" and any(a in ("-h", "--help") for a in rest):
+        print(module.__doc__)
+        return 0
+    try:
+        module.main(rest)
+    except SystemExit as exc:  # argparse --help / usage errors inside the script
+        # chuyển SystemExit thành exit code để main() luôn trả về int (dễ test hơn)
+        if exc.code is None:
+            return 0
+        return exc.code if isinstance(exc.code, int) else 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="spectralens", description=__doc__)
+    """Run the ``spectralens`` command line; returns the process exit code."""
+    if argv is None:
+        import sys
+
+        argv = sys.argv[1:]
+
+    # Wrapped commands are dispatched before argparse sees anything: their options (and Hydra's
+    # key=value overrides) belong to the script, and argparse's REMAINDER is flaky when the
+    # first forwarded token is an option like `--run`
+    if argv and argv[0] in WRAPPED:
+        return _run_wrapped(argv[0], argv[1:])
+
+    parser = argparse.ArgumentParser(
+        prog="spectralens",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,  # giữ nguyên format ví dụ
+    )
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("info", help="show versions and the selected device")
@@ -65,6 +122,9 @@ def main(argv: list[str] | None = None) -> int:
     data.add_argument("--root", default=os.environ.get("SPECTRALENS_DATA", "data"))
     data.add_argument("--download", action="store_true")
     data.add_argument("--seed", type=int, default=0)
+    # registered only so they show up in `spectralens --help`; see the dispatch above
+    for name, (_, text) in WRAPPED.items():
+        sub.add_parser(name, help=text, add_help=False)
 
     args = parser.parse_args(argv)
     if args.command == "info":
